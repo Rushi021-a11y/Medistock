@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MediStock</title>
+<style>
+body { font-family: "Segoe UI", Arial, sans-serif; background: #f4f6f4; color: #1b1b1b; max-width: 1000px; margin: 0 auto; padding: 16px; }
+h1 { font-size: 24px; margin-bottom: 8px; }
+h2 { font-size: 16px; margin: 0 0 10px; }
+.note { background: #fff3cd; padding: 10px; border-radius: 8px; font-size: 14px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-top: 16px; }
+.kpi { background: #fff; border-radius: 10px; padding: 14px; font-size: 13px; color: #555; }
+.kpi b { display: block; font-size: 24px; margin-top: 4px; color: #1b1b1b; }
+.card { background: #fff; border-radius: 10px; padding: 16px; margin-top: 16px; }
+.chart { position: relative; height: 320px; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { padding: 7px 8px; border-bottom: 1px solid #ddd; text-align: left; }
+.matrix td { vertical-align: top; width: 25%; }
+.matrix b { font-size: 20px; }
+.matrix small { color: #555; }
+.STOCKOUT, .EXPIRED { color: #b3261e; font-weight: 600; }
+.REORDER { color: #b26a00; font-weight: 600; }
+select { padding: 6px 12px; font-size: 15px; margin-bottom: 10px; }
+</style>
+</head>
+<body>
+<h1>MediStock: Expiry and stockout risk</h1>
+<p class="note" id="note"></p>
+<div class="kpis" id="kpis"></div>
+<div class="card"><h2>Stock value at risk by product (Rs, at cost)</h2><div class="chart"><canvas id="expiry"></canvas></div></div>
+<div class="card"><h2>Days of cover vs supplier lead time (10 lowest-cover products)</h2><div class="chart"><canvas id="cover"></canvas></div></div>
+<div class="card"><h2>Products to reorder</h2><div class="scroll"><table id="reorder"></table></div></div>
+<div class="card"><h2>ABC-XYZ segments</h2><div class="scroll"><table class="matrix" id="matrix"></table></div></div>
+<div class="card"><h2>FEFO picking order</h2><select id="product"></select><div class="scroll"><table id="fefo"></table></div></div>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="data.js"></script>
+<script>
+const fmt = n => Number(n).toLocaleString("en-IN", { maximumFractionDigits: 0 });
+const asOf = new Date(DATA.as_of).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+document.getElementById("note").textContent = "Synthetic data generated with Python and Faker, as of " + asOf + ". Risk and reorder figures use the last 90 days of sales.";
+
+const toReorder = DATA.reorder.filter(r => r.status !== "OK");
+const expiredCount = DATA.expiry.filter(r => r.status === "EXPIRED").length;
+const valueAtRisk = DATA.expiry.reduce((sum, r) => sum + r.value_at_risk, 0);
+const classA = DATA.abc.filter(r => r.abc_class === "A").length;
+const kpis = [
+  ["Stock value at risk (at cost)", "Rs " + fmt(valueAtRisk)],
+  ["Expired batches on shelf", expiredCount],
+  ["Products to reorder now", toReorder.length],
+  ["Class A products", classA + " of " + DATA.abc.length]
+];
+document.getElementById("kpis").innerHTML = kpis.map(k => `<div class="kpi">${k[0]}<b>${k[1]}</b></div>`).join("");
+
+const byProduct = {};
+DATA.expiry.forEach(r => {
+  byProduct[r.product_name] = byProduct[r.product_name] || { EXPIRED: 0, "AT RISK": 0 };
+  byProduct[r.product_name][r.status] += r.value_at_risk;
+});
+const names = Object.keys(byProduct).sort((a, b) => (byProduct[b].EXPIRED + byProduct[b]["AT RISK"]) - (byProduct[a].EXPIRED + byProduct[a]["AT RISK"])).slice(0, 8);
+new Chart(document.getElementById("expiry"), {
+  type: "bar",
+  data: {
+    labels: names,
+    datasets: [
+      { label: "Expired", data: names.map(n => byProduct[n].EXPIRED), backgroundColor: "#b3261e" },
+      { label: "At risk", data: names.map(n => byProduct[n]["AT RISK"]), backgroundColor: "#e0a100" }
+    ]
+  },
+  options: { maintainAspectRatio: false, scales: { x: { stacked: true }, y: { stacked: true } } }
+});
+
+const low = DATA.reorder.slice(0, 10);
+new Chart(document.getElementById("cover"), {
+  type: "bar",
+  data: {
+    labels: low.map(r => r.product_name),
+    datasets: [
+      { label: "Days of cover", data: low.map(r => r.days_of_cover), backgroundColor: "#2e7d4f" },
+      { label: "Supplier lead time (days)", data: low.map(r => r.lead_time_days), backgroundColor: "#8a8a8a" }
+    ]
+  },
+  options: { maintainAspectRatio: false }
+});
+
+const head = cols => "<tr>" + cols.map(c => `<th>${c}</th>`).join("") + "</tr>";
+document.getElementById("reorder").innerHTML = head(["Product", "Supplier", "On hand", "Days of cover", "Lead time", "Reorder point", "Suggested order", "Status"]) +
+  toReorder.map(r => `<tr><td>${r.product_name}</td><td>${r.supplier_name}</td><td>${fmt(r.on_hand)}</td><td>${r.days_of_cover}</td><td>${r.lead_time_days}</td><td>${fmt(r.reorder_point)}</td><td>${fmt(r.suggested_order_qty)}</td><td class="${r.status.split(" ")[0]}">${r.status}</td></tr>`).join("");
+
+const xyz = ["X", "Y", "Z"];
+document.getElementById("matrix").innerHTML = head(["", "X (steady)", "Y (variable)", "Z (erratic)"]) +
+  ["A", "B", "C"].map(a => "<tr><th>" + a + "</th>" + xyz.map(x => {
+    const items = DATA.abc.filter(r => r.segment === a + x);
+    const shown = items.slice(0, 3).map(r => r.product_name).join(", ") + (items.length > 3 ? ", ..." : "");
+    return `<td><b>${items.length}</b><br><small>${shown}</small></td>`;
+  }).join("") + "</tr>").join("");
+
+const select = document.getElementById("product");
+const products = [...new Set(DATA.fefo.map(r => r.product_name))].sort();
+select.innerHTML = products.map(p => `<option>${p}</option>`).join("");
+function showFefo() {
+  const rows = DATA.fefo.filter(r => r.product_name === select.value).sort((a, b) => a.fefo_order - b.fefo_order);
+  document.getElementById("fefo").innerHTML = head(["Sell order", "Batch", "Expiry date", "On hand", "Days to expiry"]) +
+    rows.map(r => `<tr><td>${r.fefo_order}</td><td>${r.batch_no}</td><td>${r.expiry_date}</td><td>${fmt(r.on_hand)}</td><td>${r.days_to_expiry}</td></tr>`).join("");
+}
+select.addEventListener("change", showFefo);
+showFefo();
+</script>
+</body>
+</html>
